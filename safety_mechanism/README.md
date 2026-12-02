@@ -1,328 +1,1129 @@
-# ROS 2 Safety Mechanism
-### Rolling-Shutter Laser Attack Detection, Sensor Trust Management, and Fail-Safe Monitoring
+# ResilientVision-Autonomous: Multi-Sensor Safety Mechanism
 
-> **Project module:** Safety Mechanism (Objective 2)  
-> **Parent project:** ResilientVision-Autonomous  
-> **Status:** Integrated demonstration pipeline using a trained U-Net + SSD + Fusion MLP detector, ROS 2, and a Streamlit dashboard.
+## 1. Overview
+
+The Safety Mechanism is designed to improve the reliability and safety of autonomous-vehicle perception systems under camera attacks and sensor degradation.
+
+The system combines:
+
+- Camera-based attack detection.
+- LiDAR reliability estimation.
+- Five-channel Radar reliability estimation.
+- Multi-Sensor Bayesian Trust Engine.
+- Dynamic sensor-weight calculation.
+- Temporal attack validation.
+- Fail-safe state management.
+- Tamper-evident security audit logging.
+
+Instead of relying exclusively on camera predictions, the mechanism evaluates the reliability of seven sensor channels and estimates how much trust should be assigned to each one.
+
+### Sensor Configuration
+
+| Sensor | Channel | Purpose |
+|---|---|---|
+| Camera | CAMERA | Detects visual corruption and dazzling attacks |
+| LiDAR | LIDAR_TOP | Measures point-cloud reliability |
+| Radar | RADAR_FRONT | Front-object sensing reliability |
+| Radar | RADAR_FRONT_LEFT | Front-left sensing reliability |
+| Radar | RADAR_FRONT_RIGHT | Front-right sensing reliability |
+| Radar | RADAR_BACK_LEFT | Rear-left sensing reliability |
+| Radar | RADAR_BACK_RIGHT | Rear-right sensing reliability |
+
+**Total: 7 independently calibrated sensor channels.**
 
 ---
 
-## Overview
+## 2. System Architecture
 
-The Safety Mechanism is the runtime response layer of the project. It takes the output of the trained camera attack detector and decides how the system should respond when a camera frame may be corrupted by rolling-shutter laser interference.
+The system uses ROS 2 for communication between sensor publishers, reliability estimators, the trained camera detection pipeline, the Bayesian Trust Engine and the safety integration node.
 
-Rather than reacting to a single potentially noisy prediction, the mechanism checks predictions across multiple consecutive frames, adjusts the camera's trust relative to the other sensors, updates a fail-safe state machine, and records confirmed attack events in a tamper-evident audit log.
-
-The current demonstration is built around ROS 2 and nuScenes camera-frame replay. It includes a live Streamlit dashboard for observing the camera feed, detector output, sensor trust, safety state, and audit history.
-
-### Demo
-
-| Live Dashboard | Demonstration Video |
-|---|---|
-| **Live link:** <!-- Add your deployed dashboard URL here --> | **Video:** <!-- Add your demo video link or embed here --> |
-
-<!-- Optional video embed:
-[![Safety Mechanism Demo](VIDEO_THUMBNAIL_URL)](VIDEO_URL)
--->
-
----
-
-## System Architecture
-
-The mechanism is organized as a sequence of perception, validation, trust management, safety decision, and audit stages.
+### Complete System Flowchart
 
 ```mermaid
 flowchart TD
-    A["Camera frames<br/>nuScenes / scene replay"] --> B["Trained Fusion Detector<br/>U-Net + SSD300 + Fusion MLP"]
-    B --> C["/detector/attack_status<br/>label + confidence + frame ID"]
-    C --> D["Temporal Validator<br/>6-frame window<br/>4 or more attack predictions"]
-    D --> E["Bayesian Trust Engine<br/>Update camera trust<br/>Rebalance sensor weights"]
-    E --> F["Fail-Safe State Machine<br/>NORMAL / DEGRADED / EMERGENCY_STOP"]
-    F --> G["SHA-256 Hash-Chain Logger<br/>Confirmed attack events"]
-    F --> H["/safety/status"]
-    H --> I["Dashboard Bridge"]
-    A --> J["/sensors/camera"]
-    J --> I
-    I --> K["Streamlit Live Dashboard"]
 
-    D -. "Sustained clean predictions" .-> E
-    E -. "Updated trust weights" .-> F
+    A["nuScenes Mini Dataset"]
+
+    A --> B["Camera Frame Publisher"]
+    A --> C["LiDAR and Radar Publisher"]
+
+    B --> D["/sensors/camera"]
+
+    C --> E["/sensors/lidar"]
+    C --> F["/sensors/radar/radarfront"]
+    C --> G["/sensors/radar/radarfrontleft"]
+    C --> H["/sensors/radar/radarfrontright"]
+    C --> I["/sensors/radar/radarbackleft"]
+    C --> J["/sensors/radar/radarbackright"]
+
+    D --> K["Trained Camera Detection Pipeline"]
+
+    K --> L["U-Net + SSD300 + FusionMLP"]
+    L --> M["Camera Attack Probability"]
+    M --> N["/detector/attack_status"]
+
+    E --> O["Live Sensor Reliability Node"]
+    F --> O
+    G --> O
+    H --> O
+    I --> O
+    J --> O
+
+    O --> P["LiDAR Reliability Score"]
+    O --> Q["Five Radar Reliability Scores"]
+
+    P --> R["/sensors/reliability"]
+    Q --> R
+
+    N --> S["Safety Integration Node"]
+    R --> S
+
+    S --> T["Multi-Sensor Bayesian Trust Engine"]
+
+    T --> U["Camera Trust"]
+    T --> V["LiDAR Trust"]
+    T --> W["Five Radar Trust Values"]
+
+    U --> X["Normalized Sensor Weights"]
+    V --> X
+    W --> X
+
+    S --> Y["Temporal Attack Validator"]
+
+    Y --> Z["Fail-Safe State Machine"]
+
+    X --> Z
+
+    Z --> AA["NORMAL"]
+    Z --> AB["DEGRADED"]
+    Z --> AC["EMERGENCY_STOP"]
+
+    Z --> AD["SHA-256 Hash-Chain Audit Logger"]
+
+    AD --> AE["Safety Audit JSONL"]
+
+    S --> AF["/safety/status"]
+    AF --> AG["Dashboard Bridge"]
+    AG --> AH["Safety Dashboard"]
 ```
-
-### Runtime Components
-
-| Component | Responsibility |
-|---|---|
-| `scene_frame_publisher.py` | Publishes clean nuScenes frames or a mixed clean/attack/recovery demonstration sequence to `/sensors/camera`. |
-| `trained_fusion_publisher.py` | Runs the trained U-Net, SSD300, and Fusion MLP on each camera frame and publishes the detector result to `/detector/attack_status`. |
-| `safety_integration_node.py` | Connects detector output to temporal validation, trust management, fail-safe decisions, audit logging, and `/safety/status`. |
-| `dashboard_bridge.py` | Receives ROS 2 status and camera messages and exposes them through local HTTP endpoints for the dashboard. |
-| `live_dashboard.py` | Displays the camera feed, detector confidence, safety state, trust weights, audit events, and scene controls. |
 
 ---
 
-## How the Safety Mechanism Works
+## 3. Sensor Data Acquisition
 
-### 1. Camera Input and Attack Detection
+### 3.1 Dataset
 
-The camera publisher sends frames to the ROS 2 topic:
+The current implementation uses the nuScenes Mini dataset.
+
+The dataset provides:
+
+- Camera images.
+- LiDAR point clouds.
+- Five Radar point-cloud streams.
+- Frame-level sensor correspondence.
+
+The sensor publishers replay the dataset through ROS 2 topics.
+
+### 3.2 LiDAR Publisher
+
+ROS topic:
 
 ```text
-/sensors/camera
+/sensors/lidar
 ```
 
-The trained detector subscribes to this topic. It uses three components:
+Message type:
 
-- **U-Net:** Produces a segmentation probability map and extracts information about potentially affected image regions.
-- **SSD300 (VGG16 backbone):** Extracts object-detection confidence information.
-- **Fusion MLP:** Combines five U-Net features and five SSD features into a 10-dimensional feature vector and predicts the binary class.
+```text
+sensor_msgs/msg/PointCloud2
+```
 
-The detector classifies each frame as:
+The LiDAR publisher sends point-cloud data containing:
 
-| Label | Meaning |
+- X coordinate
+- Y coordinate
+- Z coordinate
+- Intensity
+
+The live reliability estimator uses the XYZ coordinates and point counts.
+
+### 3.3 Radar Publishers
+
+Five independent Radar channels are published:
+
+```text
+/sensors/radar/radarfront
+/sensors/radar/radarfrontleft
+/sensors/radar/radarfrontright
+/sensors/radar/radarbackleft
+/sensors/radar/radarbackright
+```
+
+Radar point-cloud fields include:
+
+| Feature | Description |
 |---|---|
-| `0` | Clean |
-| `1` | Corrupt / attack detected |
+| x, y, z | Spatial coordinates |
+| dyn_prop | Dynamic property |
+| id | Detection identifier |
+| rcs | Radar cross-section |
+| vx, vy | Velocity components |
+| vx_comp, vy_comp | Compensated velocity |
+| is_quality_valid | Quality validity |
+| ambig_state | Ambiguity state |
+| invalid_state | Invalid-return state |
+| pdh0 | Detection probability indicator |
+| x_rms, y_rms | Position uncertainty |
+| vx_rms, vy_rms | Velocity uncertainty |
 
-The detector publishes a JSON message on:
+The publisher retains all Radar return states using the configured nuScenes RadarPointCloud filters.
+
+---
+
+## 4. LiDAR Reliability Score (LRS)
+
+The LiDAR Reliability Score measures how much useful spatial information is retained compared with a clean reference.
+
+The calculation evaluates:
+
+1. Global point retention.
+2. Regional point retention.
+3. Spatial coverage at different distances.
+
+### 4.1 Spatial Regions
+
+The point cloud is divided into four regions:
+
+- Left
+- Right
+- Near-front
+- Far-front
+
+For each region, the system evaluates point retention and spatial coverage.
+
+### 4.2 Regional Quality
+
+For each region:
+
+\[
+Q_r =
+0.50P_r+
+0.30C_{1m,r}+
+0.15C_{2m,r}+
+0.05C_{5m,r}
+\]
+
+Where:
+
+- \(P_r\): Point-retention ratio.
+- \(C_{1m,r}\): Coverage retention at 1 m.
+- \(C_{2m,r}\): Coverage retention at 2 m.
+- \(C_{5m,r}\): Coverage retention at 5 m.
+
+All retention values are calculated relative to the clean reference.
+
+### 4.3 Average Regional Quality
+
+\[
+Q_{regional} =
+\frac{1}{4}\sum_{r=1}^{4}Q_r
+\]
+
+### 4.4 Global Point Quality
+
+\[
+Q_{global} =
+\operatorname{clip}
+\left(
+\frac{N_{corrupted}}{N_{clean}},0,1
+\right)
+\]
+
+### 4.5 Final LiDAR Reliability Score
+
+\[
+\boxed{
+LRS=0.20Q_{global}+0.80Q_{regional}
+}
+\]
+
+The final LRS is bounded between 0 and 1.
+
+Interpretation:
+
+- Near 1: Similar to the clean reference.
+- Lower values: Increasing loss of point-cloud information.
+
+**Final weights used:**
+
+| Component | Weight |
+|---|---:|
+| Global point quality | 0.20 |
+| Regional quality | 0.80 |
+
+---
+
+## 5. Radar Reliability Score (RRS)
+
+Each Radar channel is evaluated independently.
+
+The Radar Reliability Score uses four quality indicators.
+
+### 5.1 Valid Return Ratio
+
+The system identifies invalid Radar return states.
+
+Configured invalid states:
+
+```python
+INVALID_STATES = {1, 2, 3, 5, 6, 7, 13, 14}
+```
+
+The valid-return ratio is:
+
+\[
+V =
+\frac{N_{valid}}{N_{total}}
+\]
+
+### 5.2 Unambiguous Doppler Ratio
+
+The system measures the proportion of returns with unambiguous velocity information.
+
+\[
+D =
+\frac{N_{ambig\_state=3}}{N_{total}}
+\]
+
+### 5.3 High-PDH0 Ratio
+
+The system calculates the proportion of returns satisfying:
+
+\[
+pdh0 \geq 3
+\]
+
+Therefore:
+
+\[
+H =
+\frac{N_{pdh0\geq3}}{N_{total}}
+\]
+
+This indicator is used in the false-alarm quality calculation.
+
+### 5.4 Radar Quality Components
+
+Each component compares the corrupted measurement against its clean reference.
+
+**Return quality**
+
+\[
+Q_{return} =
+\operatorname{clip}
+\left(
+\frac{N_{corrupted}}{N_{clean}},0,1
+\right)
+\]
+
+**Validity quality**
+
+\[
+Q_{validity} =
+\operatorname{clip}
+\left(
+\frac{V_{corrupted}}{V_{clean}},0,1
+\right)
+\]
+
+**Doppler quality**
+
+\[
+Q_{doppler} =
+\operatorname{clip}
+\left(
+\frac{D_{corrupted}}{D_{clean}},0,1
+\right)
+\]
+
+**False-alarm quality**
+
+\[
+Q_{falsealarm} =
+\operatorname{clip}
+\left(
+\frac{1-H_{corrupted}}
+{1-H_{clean}},0,1
+\right)
+\]
+
+### 5.5 Final Radar Reliability Score
+
+The implementation uses equal weighting:
+
+\[
+\boxed{
+RRS =
+\frac{
+Q_{return}+
+Q_{validity}+
+Q_{doppler}+
+Q_{falsealarm}
+}{4}
+}
+\]
+
+Each Radar channel produces an independent RRS.
+
+The result is bounded between 0 and 1.
+
+**Final component weights:**
+
+| Component | Weight |
+|---|---:|
+| Return quality | 0.25 |
+| Validity quality | 0.25 |
+| Doppler quality | 0.25 |
+| False-alarm quality | 0.25 |
+
+---
+
+## 6. Camera Attack Detection
+
+The camera detection pipeline uses the trained model components:
+
+- U-Net
+- SSD300
+- FusionMLP
+
+The trained fusion publisher processes incoming camera frames and produces an attack prediction.
+
+The detector publishes:
 
 ```text
 /detector/attack_status
 ```
 
-The message contains the frame ID, predicted label, confidence, and timestamp.
+The JSON message contains:
 
-### 2. Temporal Validation
-
-A single incorrect prediction should not immediately trigger a safety response. The temporal validator therefore checks a rolling window of the latest **six frame predictions**.
-
-- It stores the recent clean/corrupt labels.
-- An attack is confirmed when **at least four of the last six predictions** indicate an attack.
-- This reduces the effect of isolated false positives and short-lived prediction noise.
-
-The temporal validator provides the confirmed attack decision used by the safety state machine.
-
-### 3. Bayesian Sensor Trust Management
-
-The trust engine maintains relative trust weights for the available sensor modalities:
-
-| Sensor | Initial Weight |
-|---|---:|
-| Camera | 0.40 |
-| LiDAR | 0.25 |
-| Radar | 0.20 |
-| IMU | 0.15 |
-
-When the detector reports a potentially corrupted camera frame, the trust engine updates camera trust using the detector label and confidence. The sensor weights are then normalized.
-
-The purpose is to reduce reliance on a camera that may be compromised and represent the relative contribution of the other sensor modalities.
-
-As clean predictions continue, camera trust can recover gradually rather than being restored immediately.
-
-> **Scope note:** The current demonstration uses camera-frame replay and trust-weight logic. It does not claim that live LiDAR, Radar, and IMU health measurements are being acquired and fused in this demo.
-
-### 4. Fail-Safe State Machine
-
-The fail-safe state machine uses three states:
-
-| State | Meaning |
-|---|---|
-| `NORMAL` | No confirmed camera attack is currently active. |
-| `DEGRADED` | A camera attack has been temporally confirmed; the system moves into a more cautious state. |
-| `EMERGENCY_STOP` | A more severe safety condition is met, based on very low camera trust and the health status of other sensors. |
-
-**Main transitions:**
-
-```mermaid
-stateDiagram-v2
-    [*] --> NORMAL
-    NORMAL --> DEGRADED: Attack confirmed
-    DEGRADED --> EMERGENCY_STOP: Camera trust < 0.05\nand other sensors unhealthy
-    DEGRADED --> NORMAL: 5 consecutive clean results
-    EMERGENCY_STOP --> DEGRADED: Recovery condition implemented by state machine
+```json
+{
+    "frame_id": "example_frame",
+    "label": 0,
+    "confidence": 0.98,
+    "clean_probability": 0.98,
+    "corrupt_probability": 0.02,
+    "timestamp": 0.0
+}
 ```
 
-The state machine uses temporal confirmation and trust information rather than changing state based on one raw detector prediction.
+The label convention is:
 
-**Current demo limitation:** `other_sensors_healthy` is currently configured as `True` by default because live health telemetry from LiDAR, Radar, and IMU is not integrated into this demonstration. Therefore, the emergency-stop transition is not expected to trigger under the default configuration. This is a software demonstration state, not a hardware emergency-stop circuit.
+| Label | Meaning |
+|---|---|
+| 0 | Clean |
+| 1 | Corrupted / attacked |
 
-### 5. Tamper-Evident Audit Logging
+The Bayesian Trust Engine uses the raw `corrupt_probability` as its camera evidence.
 
-When an attack changes from unconfirmed to confirmed, the integration node records an audit event.
-
-The hash-chain logger stores records in JSON Lines format. Each entry includes a SHA-256 hash linked to the previous entry.
-
-This makes changes to earlier records detectable because modifying a record breaks the subsequent hash chain.
-
-The audit trail supports traceability of confirmed attack events and safety decisions.
+**Important:** The camera's corruption probability is not inverted. The camera calibration model is trained using low corruption probabilities for clean samples and high corruption probabilities for attacked samples.
 
 ---
 
-## ROS 2 Communication
+## 7. Multi-Sensor Bayesian Trust Engine
 
-The main topics used by the integrated pipeline are:
+### 7.1 Purpose
+
+The Bayesian Trust Engine estimates the probability that each sensor is healthy based on its observed reliability evidence.
+
+It uses separate healthy and degraded statistical models for each sensor.
+
+Seven channels are calibrated:
+
+```text
+CAMERA
+LIDAR_TOP
+RADAR_FRONT
+RADAR_FRONT_LEFT
+RADAR_FRONT_RIGHT
+RADAR_BACK_LEFT
+RADAR_BACK_RIGHT
+```
+
+### 7.2 Calibration Data
+
+The engine uses two calibration files:
+
+```text
+paired_bayesian_calibration.csv
+camera_probability_summary.csv
+```
+
+The LiDAR/Radar calibration dataset contains:
+
+| Sensor | Healthy samples | Degraded samples |
+|---|---:|---:|
+| LIDAR_TOP | 39 | 468 |
+| RADAR_FRONT | 39 | 624 |
+| RADAR_FRONT_LEFT | 39 | 624 |
+| RADAR_FRONT_RIGHT | 39 | 624 |
+| RADAR_BACK_LEFT | 39 | 624 |
+| RADAR_BACK_RIGHT | 39 | 624 |
+
+Camera calibration is performed separately using the clean and attacked probability summaries.
+
+### 7.3 Healthy Statistical Model
+
+For LiDAR and Radar, the healthy reference model uses:
+
+\[
+\mu_H=1.0
+\]
+
+\[
+\sigma_H=0.02
+\]
+
+Therefore:
+
+\[
+P(x|H)=
+\frac{1}{\sqrt{2\pi}\sigma_H}
+\exp
+\left(
+-\frac{(x-\mu_H)^2}{2\sigma_H^2}
+\right)
+\]
+
+### 7.4 Degraded Statistical Model
+
+The degraded distribution is learned from the degraded calibration samples.
+
+\[
+\mu_D =
+\operatorname{mean}(X_D)
+\]
+
+\[
+\sigma_D =
+\max
+\left(
+\operatorname{std}(X_D,ddof=1),
+0.015
+\right)
+\]
+
+The minimum degraded standard deviation prevents an excessively narrow likelihood distribution.
+
+The degraded likelihood is:
+
+\[
+P(x|D)=
+\frac{1}{\sqrt{2\pi}\sigma_D}
+\exp
+\left(
+-\frac{(x-\mu_D)^2}{2\sigma_D^2}
+\right)
+\]
+
+### 7.5 Bayesian Posterior
+
+The initial healthy prior is:
+
+\[
+P(H)=0.90
+\]
+
+The degraded prior is:
+
+\[
+P(D)=0.10
+\]
+
+Using Bayes' theorem:
+
+\[
+P(H|x)=
+\frac{P(x|H)P(H)}
+{P(x|H)P(H)+P(x|D)P(D)}
+\]
+
+The resulting posterior represents the estimated probability that the sensor is healthy given the observed evidence.
+
+### 7.6 Temporal Trust Smoothing
+
+To avoid sudden trust fluctuations, the engine applies exponential smoothing.
+
+\[
+\boxed{
+T_t=0.70T_{t-1}+0.30P(H|x_t)
+}
+\]
+
+Where:
+
+- \(T_t\): Updated sensor trust.
+- \(T_{t-1}\): Previous sensor trust.
+- \(P(H|x_t)\): Current Bayesian healthy posterior.
+
+Final implementation parameters:
+
+| Parameter | Value |
+|---|---:|
+| Initial healthy prior | 0.90 |
+| Healthy standard deviation (LiDAR/Radar) | 0.02 |
+| Minimum degraded standard deviation | 0.015 |
+| Previous trust contribution | 0.70 |
+| New posterior contribution | 0.30 |
+| Minimum trust bound | 0.001 |
+| Maximum trust bound | 0.999 |
+
+### 7.7 Camera Bayesian Calibration
+
+Camera calibration uses:
+
+```text
+camera_probability_summary.csv
+```
+
+The calibration contains:
+
+- CLEAN class statistics.
+- ATTACKED class statistics.
+- Sample counts.
+- Mean corruption probability.
+- Standard deviation of corruption probability.
+
+The camera healthy model uses the CLEAN corruption-probability distribution.
+
+The camera degraded model uses the ATTACKED corruption-probability distribution.
+
+The same Bayesian posterior and smoothing approach is applied.
+
+The input is:
+
+\[
+x_{camera}=P(\text{corrupt})
+\]
+
+A low corruption probability supports the healthy hypothesis, while a high corruption probability supports the degraded hypothesis.
+
+---
+
+## 8. Dynamic Sensor Weight Calculation
+
+After updating the trust values, the engine calculates normalized sensor weights.
+
+For sensor \(i\):
+
+\[
+\boxed{
+w_i =
+\frac{T_i}
+{\sum_{j=1}^{7}T_j}
+}
+\]
+
+Where:
+
+- \(T_i\): Bayesian trust of sensor \(i\).
+- \(w_i\): Normalized weight of sensor \(i\).
+
+The weights satisfy:
+
+\[
+\sum_{i=1}^{7}w_i=1
+\]
+
+These weights represent the relative trust assigned to each sensor.
+
+**Important implementation distinction:** The current implementation calculates and publishes normalized sensor weights. These weights are not yet being used to perform object-level camera-LiDAR-Radar detection fusion.
+
+---
+
+## 9. Temporal Attack Validation
+
+A single incorrect camera prediction should not immediately trigger a confirmed attack.
+
+The system uses a sliding-window temporal validator.
+
+Final configuration:
+
+| Parameter | Value |
+|---|---:|
+| Window size | 6 frames |
+| Attack confirmation threshold | 4 attacked frames |
+
+The attack is confirmed when:
+
+\[
+\boxed{
+\sum_{i=t-5}^{t}L_i\geq4
+}
+\]
+
+Where:
+
+- \(L_i=1\): Attacked frame.
+- \(L_i=0\): Clean frame.
+
+This provides temporal consistency and reduces false attack confirmations caused by isolated noisy predictions.
+
+---
+
+## 10. Fail-Safe State Machine
+
+The fail-safe mechanism uses:
+
+- Temporally confirmed camera attacks.
+- Bayesian camera trust.
+- Health of the six LiDAR/Radar channels.
+
+It supports three navigation states.
+
+### 10.1 NORMAL
+
+The system operates normally when no camera attack is confirmed.
+
+### 10.2 DEGRADED
+
+When the temporal validator confirms a camera attack:
+
+```text
+NORMAL → DEGRADED
+```
+
+The system moves into a degraded safety state.
+
+### 10.3 EMERGENCY_STOP
+
+Emergency escalation requires both:
+
+1. A confirmed camera attack.
+2. Critically low camera trust and unhealthy other sensors.
+
+The camera trust threshold is:
+
+\[
+T_{camera}<0.05
+\]
+
+The other-sensor health threshold in the integration node is:
+
+\[
+T_i\geq0.50
+\]
+
+for every LiDAR/Radar channel.
+
+All six non-camera sensors must have reported at least once before they can be considered healthy.
+
+Therefore:
+
+```text
+Camera attack confirmed
+        +
+Camera trust < 0.05
+        +
+At least one other sensor trust < 0.50
+        ↓
+EMERGENCY_STOP
+```
+
+### 10.4 Gradual Recovery
+
+The system avoids immediate restoration following a single clean frame.
+
+Final configuration:
+
+```python
+restore_after = 5
+```
+
+Five consecutive clean frames are required to restore:
+
+```text
+DEGRADED / EMERGENCY_STOP
+             |
+             | 5 consecutive clean frames
+             v
+           NORMAL
+```
+
+### Fail-Safe State Flowchart
+
+```mermaid
+flowchart TD
+
+    A["Receive Camera Prediction"] --> B["Temporal Validator"]
+
+    B --> C{"4 or More Attacked Frames<br/>in Last 6?"}
+
+    C -->|No| D{"Current State<br/>DEGRADED or EMERGENCY_STOP?"}
+
+    D -->|No| E["Remain NORMAL"]
+    D -->|Yes| F["Increment Clean Frame Streak"]
+
+    F --> G{"5 Consecutive Clean Frames?"}
+
+    G -->|No| H["Remain in Current State"]
+    G -->|Yes| E
+
+    C -->|Yes| I["Set State to DEGRADED"]
+
+    I --> J{"Camera Trust < 0.05?"}
+
+    J -->|No| K["Remain DEGRADED"]
+
+    J -->|Yes| L{"All Six Other Sensors<br/>Healthy?"}
+
+    L -->|Yes| K
+    L -->|No| M["EMERGENCY_STOP"]
+
+    E --> N["Publish Safety Status"]
+    H --> N
+    K --> N
+    M --> N
+```
+
+**Note:** The state machine makes a safety-state decision. Actual vehicle braking or steering actuation is outside the current software integration described here.
+
+---
+
+## 11. Tamper-Evident Audit Logging
+
+The system records newly confirmed attack events using a SHA-256 hash-chain logger.
+
+File:
+
+```text
+outputs/safety_audit.jsonl
+```
+
+Each event records:
+
+- Timestamp.
+- Frame ID.
+- Vehicle position field.
+- CNN confidence.
+- Sensor trust weights.
+- Safety decision.
+- Previous entry hash.
+- Current entry hash.
+
+### Hash-Chain Construction
+
+For each entry:
+
+\[
+H_i =
+SHA256(
+JSON(E_i)
+)
+\]
+
+Where \(E_i\) contains the event information and the previous hash.
+
+The next entry includes:
+
+\[
+prev\_hash_i=H_{i-1}
+\]
+
+The first entry uses a genesis hash:
+
+```python
+GENESIS_HASH = "0" * 64
+```
+
+This creates a tamper-evident chain.
+
+If a previous entry is modified, its recomputed hash will not match the stored hash, and subsequent chain verification will fail.
+
+The logger also supports verification through:
+
+```python
+logger.verify_chain()
+```
+
+Expected valid result:
+
+```python
+{
+    "valid": True,
+    "total_entries": 0,
+    "broken_at": None
+}
+```
+
+The example above represents an empty but valid audit chain.
+
+**Current limitation:** Vehicle position is logged as an empty dictionary until actual vehicle-position data is integrated.
+
+---
+
+## 12. ROS 2 Communication Architecture
+
+### Input Topics
+
+| Topic | Message Type | Source |
+|---|---|---|
+| `/sensors/camera` | Camera image message | Scene frame publisher |
+| `/sensors/lidar` | PointCloud2 | Multisensor publisher |
+| `/sensors/radar/radarfront` | PointCloud2 | Multisensor publisher |
+| `/sensors/radar/radarfrontleft` | PointCloud2 | Multisensor publisher |
+| `/sensors/radar/radarfrontright` | PointCloud2 | Multisensor publisher |
+| `/sensors/radar/radarbackleft` | PointCloud2 | Multisensor publisher |
+| `/sensors/radar/radarbackright` | PointCloud2 | Multisensor publisher |
+
+### Intermediate Topics
 
 | Topic | Message Type | Purpose |
 |---|---|---|
-| `/sensors/camera` | `sensor_msgs/msg/Image` | Camera frames supplied to the detector. |
-| `/detector/attack_status` | `std_msgs/msg/String` | JSON detector output containing frame ID, label, confidence, and timestamp. |
-| `/safety/status` | `std_msgs/msg/String` | JSON safety status containing attack confirmation, camera trust, trust weights, safety state, and audit information. |
-| `/camera/mode` | `std_msgs/msg/String` | Selects the clean scene or attack demonstration sequence. |
-| `/camera/control` | `std_msgs/msg/String` | Starts or stops scene playback. |
+| `/detector/attack_status` | String (JSON) | Camera prediction and corruption probability |
+| `/sensors/reliability` | String (JSON) | Per-sensor reliability evidence |
+
+### Output Topics
+
+| Topic | Message Type | Purpose |
+|---|---|---|
+| `/safety/status` | String (JSON) | Bayesian trust, sensor weights and safety decision |
+
+### Safety Status Example
+
+```json
+{
+    "frame_id": "example_frame",
+    "timestamp": 0.0,
+    "raw_label": 1,
+    "confidence": 0.97,
+    "corrupt_probability": 0.95,
+    "attack_confirmed": true,
+    "camera_trust": 0.15,
+    "sensor_trust": {
+        "CAMERA": 0.15,
+        "LIDAR_TOP": 0.96,
+        "RADAR_FRONT": 0.95,
+        "RADAR_FRONT_LEFT": 0.94,
+        "RADAR_FRONT_RIGHT": 0.95,
+        "RADAR_BACK_LEFT": 0.97,
+        "RADAR_BACK_RIGHT": 0.96
+    },
+    "sensor_weights": {},
+    "other_sensors_healthy": true,
+    "safety_state": "DEGRADED",
+    "audit_event_logged": true
+}
+```
+
+The values in this example are illustrative, not measured test output. Actual sensor weights are calculated at runtime.
 
 ---
 
-## Dashboard
+## 13. Project Directory Structure
 
-The Streamlit dashboard provides a visual interface for monitoring the running pipeline.
+The relevant implementation files are:
 
-### Dashboard Features
-
-- Live camera frame display.
-- Detector prediction and confidence.
-- Temporal attack-confirmation status.
-- Current safety state.
-- Camera, LiDAR, Radar, and IMU trust-weight visualization.
-- Audit-event history.
-- Scene selection:
-  - **Normal nuScenes:** Replays clean frames.
-  - **Attack Demo:** Replays a sequence containing clean frames, attack frames, and recovery periods.
-- Playback controls:
-  - Start scene.
-  - Stop scene.
-
-The dashboard communicates with the ROS 2 system through `dashboard_bridge.py`. The bridge exposes HTTP endpoints used by the Streamlit frontend.
+```text
+capstone-project/
+│
+├── nuscenes/
+│   │
+│   ├── multisensor_publisher.py
+│   ├── scene_frame_publisher.py
+│   ├── trained_fusion_publisher.py
+│   ├── live_sensor_reliability_node.py
+│   ├── safety_integration_node.py
+│   │
+│   ├── bayesian_trust_engine.py
+│   ├── temporal_validator.py
+│   ├── failsafe_state_machine.py
+│   ├── hash_chain_logger.py
+│   │
+│   ├── lidar_reliability.py
+│   ├── lidar_reliability_score.py
+│   ├── radar_reliability.py
+│   ├── radar_reliability_score.py
+│   │
+│   ├── paired_bayesian_calibration.csv
+│   ├── camera_probability_summary.csv
+│   └── sensor_frame_mapping.csv
+│
+├── safety_mechanism/
+│   └── models/
+│
+├── outputs/
+│   └── safety_audit.jsonl
+│
+├── logs/
+│
+├── .run/
+│
+├── start_backend.sh
+└── stop_backend.sh
+```
 
 ---
 
-## Running the Integrated Demonstration
+## 14. Running the Complete Backend
 
-### Prerequisites
+The complete backend is managed using two shell scripts.
 
-- Ubuntu / WSL environment.
-- ROS 2 Jazzy.
-- Python virtual environment with the project dependencies installed.
-- Trained model checkpoints and metadata.
-- nuScenes data or the prepared demonstration frames.
-
-### Start the Backend
+### Start
 
 From the project root:
 
 ```bash
 cd ~/capstone-project
-source ~/ros_env/bin/activate
-source /opt/ros/jazzy/setup.bash
 ./start_backend.sh
 ```
 
-The backend startup script launches the four ROS 2 processes:
+The startup script launches:
 
-1. `dashboard_bridge.py`
-2. `trained_fusion_publisher.py`
-3. `safety_integration_node.py`
-4. `scene_frame_publisher.py`
+1. Multisensor publisher.
+2. Live sensor reliability node.
+3. Scene frame publisher.
+4. Trained fusion publisher.
+5. Safety integration node.
+6. Dashboard bridge.
 
-Check the active ROS 2 nodes:
-
-```bash
-ros2 node list
-```
-
-### Start the Dashboard
-
-In another terminal:
-
-```bash
-cd ~/capstone-project
-source ~/ros_env/bin/activate
-source /opt/ros/jazzy/setup.bash
-./start_dashboard.sh
-```
-
-Open the dashboard in a browser:
-
-```text
-http://localhost:8501
-```
-
-To access it from another device on the same local network, use the host PC's LAN IP address and port `8501`, after configuring the required WSL networking and firewall rules:
-
-```text
-http://<HOST-PC-LAN-IP>:8501
-```
-
-The host PC and backend processes must remain running while the dashboard is in use.
-
-### Stop the Backend
-
-From the project root:
+### Stop
 
 ```bash
 ./stop_backend.sh
 ```
 
-Stop the Streamlit dashboard separately with `Ctrl+C` in its terminal.
+This stops the six processes tracked by the startup script.
+
+### Monitor Logs
+
+```bash
+ls logs/
+```
+
+Check the Bayesian integration:
+
+```bash
+tail -f logs/safety_integration_node.log
+```
+
+Check live sensor reliability:
+
+```bash
+tail -f logs/live_sensor_reliability.log
+```
 
 ---
 
-## Model Evaluation Reference
+## 15. Testing and Validation Plan
 
-The detector's independent external evaluation was performed on 2,400 images generated using a separate Köhler rolling-shutter attack engine. The model was evaluated without retraining, fine-tuning, or refitting the feature scaler on that external dataset.
+The following tests are required to validate the complete implementation.
 
-| Metric | External Evaluation |
-|---|---:|
-| Accuracy | 82.50% |
-| Precision | 79.28% |
-| Recall | 88.00% |
-| F1-score | 83.41% |
-| Specificity | 77.00% |
-| ROC-AUC | 90.66% |
+| Test ID | Test | Expected Result |
+|---|---|---|
+| T01 | Start all backend processes | All six processes start |
+| T02 | LiDAR communication | LiDAR point clouds received |
+| T03 | Radar communication | All five Radar channels received |
+| T04 | Live LiDAR reliability | LRS continuously calculated |
+| T05 | Live Radar reliability | Five RRS values continuously calculated |
+| T06 | Bayesian initialization | Seven calibrated models loaded |
+| T07 | Bayesian trust update | Trust changes with incoming evidence |
+| T08 | Weight normalization | Sum of seven weights equals 1 |
+| T09 | Temporal validation | Four attacked frames within six confirm attack |
+| T10 | Camera attack response | Safety state becomes DEGRADED |
+| T11 | Multi-sensor failure | Emergency condition triggers when both conditions are met |
+| T12 | Recovery | Five clean frames restore NORMAL |
+| T13 | Audit logging | Confirmed attack events are recorded |
+| T14 | Hash verification | Unmodified chain verifies successfully |
 
-These are **detector evaluation results**, not end-to-end safety-system accuracy figures. The independent evaluation indicates a domain gap between the simulated training data and the external attack data; further testing is needed across additional attack conditions and real camera environments.
+### Useful ROS Commands
+
+List active topics:
+
+```bash
+ros2 topic list
+```
+
+Inspect sensor reliability:
+
+```bash
+ros2 topic echo /sensors/reliability
+```
+
+Inspect camera predictions:
+
+```bash
+ros2 topic echo /detector/attack_status
+```
+
+Inspect safety decisions:
+
+```bash
+ros2 topic echo /safety/status
+```
+
+Verify audit logging:
+
+```bash
+cd ~/capstone-project/nuscenes
+
+python -c "from hash_chain_logger import HashChainLogger; print(HashChainLogger('../outputs/safety_audit.jsonl').verify_chain())"
+```
+
+### Controlled Degradation Testing
+
+To demonstrate that the trust engine responds correctly to degraded sensors, controlled degraded inputs should be supplied independently to each channel.
+
+The test should compare:
+
+- Clean-reference reliability.
+- Degraded reliability.
+- Bayesian healthy posterior.
+- Smoothed trust value.
+- Normalized sensor weight.
+
+Testing should be performed separately for LiDAR, each Radar channel and Camera.
+
+Do not assume that a high reliability score from a normal nuScenes playback demonstrates successful attack detection.
 
 ---
 
-## Design Considerations and Limitations
+## 16. Current Implementation Scope and Limitations
 
-- The current pipeline is a research and demonstration prototype, not a certified automotive or functional-safety system.
-- The emergency-stop state in the software state machine is not equivalent to a physical emergency-stop circuit or safety-rated actuator shutdown.
-- Live LiDAR, Radar, and IMU health telemetry is not currently integrated into the demonstration's emergency-stop decision.
-- The camera attack detector has demonstrated promising independent evaluation results, but it can still produce false positives and false negatives.
-- The demonstration uses replayed nuScenes frames and generated attack sequences; this is not equivalent to validation on a real vehicle under real laser exposure.
-- The dashboard is a monitoring and demonstration interface. It is not itself a safety controller.
+The current implementation provides:
 
----
+- Seven-channel sensor reliability and trust estimation.
+- Separate LiDAR and Radar reliability models.
+- Camera attack probability estimation.
+- Bayesian sensor trust updates.
+- Normalized dynamic sensor weights.
+- Temporal attack confirmation.
+- Fail-safe state management.
+- Hash-chain audit logging.
+- ROS 2 integration.
 
-## Technologies Used
+The following are separate validation or future integration tasks:
 
-- Python
-- ROS 2 Jazzy
-- PyTorch
-- Torchvision
-- U-Net
-- SSD300 with VGG16
-- Feature-fusion MLP
-- OpenCV
-- NumPy
-- Streamlit
-- HTTP / JSON
-- SHA-256 hash chaining
-- nuScenes
+1. End-to-end testing of all seven sensor channels.
+2. Controlled LiDAR and Radar degradation experiments.
+3. Verification of Bayesian trust response under different attack conditions.
+4. Integration of normalized weights into actual object-level multimodal perception fusion.
+5. Physical vehicle actuation and braking integration.
+6. Actual vehicle-position information in audit records.
+7. Evaluation under broader real-world driving datasets.
 
 ---
 
-## Future Improvements
+## 17. Summary
 
-- Integrate live LiDAR, Radar, and IMU health/status telemetry.
-- Validate sensor-trust updates using real multi-sensor measurements.
-- Expand testing to unseen attack frequencies, intensities, and camera settings.
-- Improve detector specificity while preserving attack recall.
-- Add hardware-level safety mechanisms and independently validated stop interfaces.
-- Test the complete pipeline on real camera hardware and a representative vehicle platform.
+The Safety Mechanism implements a multi-sensor trust-based safety architecture for autonomous-vehicle perception.
 
----
+Its central component is the Multi-Sensor Bayesian Trust Engine, which independently estimates the health of camera, LiDAR and five Radar channels using calibrated healthy and degraded statistical models.
 
-## Acknowledgements
+The resulting trust estimates are smoothed over time and converted into normalized sensor weights.
 
-This safety mechanism builds on the rolling-shutter laser attack detection work in the parent project, **ResilientVision-Autonomous**. The detector and safety-response layer are documented separately to make their responsibilities, evaluation, and limitations clear.
+Camera attack predictions are validated temporally before being passed to a fail-safe state machine. The state machine determines whether the system should remain in NORMAL operation, move into DEGRADED operation, or enter EMERGENCY_STOP when camera trust is critically low and other sensors are also unhealthy.
+
+Finally, confirmed attack events are recorded through a SHA-256 hash-chain audit logger, providing tamper-evident records of safety decisions.
+
+The overall objective is to make autonomous perception more resilient by evaluating sensor reliability rather than blindly trusting a single perception source.
